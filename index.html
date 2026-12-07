@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Catcher</title>
+<style>
+  :root { --bg:#14161c; --card:#1e222b; --fg:#e8e8ee; --mut:#8b90a0; --acc:#f0b429; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui,sans-serif; max-width:640px; margin-inline:auto; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  .box { background:var(--card); border-radius:12px; padding:12px; margin-bottom:12px; }
+  input { width:100%; padding:10px; border-radius:8px; border:1px solid #333a49; background:#10131a; color:var(--fg); font-size:15px; }
+  button { padding:9px 12px; border:0; border-radius:8px; background:var(--acc); color:#222; font-weight:600; font-size:14px; }
+  button.sec { background:#2c3342; color:var(--fg); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .mut { color:var(--mut); font-size:13px; }
+  code { background:#10131a; padding:2px 6px; border-radius:6px; word-break:break-all; }
+  pre { white-space:pre-wrap; word-break:break-word; background:#10131a; padding:10px; border-radius:8px; max-height:50vh; overflow:auto; font-size:12px; }
+</style>
+</head>
+<body>
+<h1>Card Catcher</h1>
+
+<div class="box">
+  <div class="mut">Key kamu (sama persis kayak yang diisi di proxy Janitor)</div>
+  <input id="key" type="password" placeholder="contoh: rina-x7k2" autocomplete="off">
+  <div class="row"><button id="save">Simpan &amp; refresh</button></div>
+  <div class="mut" style="margin-top:10px">Isi di Janitor:<br>
+    URL: <code id="url"></code><br>
+    Model: <code>catcher</code> (bebas)</div>
+</div>
+
+<div id="list"></div>
+<div id="viewer"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+$('url').textContent = location.origin + '/v1/chat/completions';
+$('key').value = localStorage.getItem('cc_key') || '';
+const hdr = () => ({ 'x-key': $('key').value.trim() });
+
+$('save').onclick = () => { localStorage.setItem('cc_key', $('key').value.trim()); load(); };
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c])); }
+
+async function load() {
+  if ($('key').value.trim().length < 4) { $('list').innerHTML = '<div class="mut">Isi key dulu (min 4 karakter).</div>'; return; }
+  try {
+    const r = await fetch('/api/cards', { headers: hdr() });
+    const cards = await r.json();
+    if (!Array.isArray(cards)) throw new Error(cards.error || 'error');
+    if (!cards.length) { $('list').innerHTML = '<div class="mut">Belum ada card. Kirim pesan ke char lewat proxy dulu.</div>'; return; }
+    $('list').innerHTML = cards.map((c) => {
+      const mins = Math.max(0, Math.ceil((c.expiresAt - Date.now()) / 60000));
+      return `<div class="box">
+        <input id="n-${c.id}" value="${esc(c.name)}">
+        <div class="mut">Hilang ±${mins} menit lagi · first message: ${c.hasFirst ? 'ada' : 'ga ada'} · prompt ${c.rawLength} karakter</div>
+        <div class="row">
+          <button onclick="dl('${c.id}')">Download JSON</button>
+          <button class="sec" onclick="raw('${c.id}')">Lihat raw</button>
+          <button class="sec" onclick="del('${c.id}')">Hapus</button>
+        </div></div>`;
+    }).join('');
+  } catch (e) { $('list').innerHTML = '<div class="mut">Gagal: ' + esc(e.message) + '</div>'; }
+}
+
+async function dl(id) {
+  const name = $('n-' + id).value;
+  const r = await fetch(`/api/cards/${id}/download?name=${encodeURIComponent(name)}`, { headers: hdr() });
+  if (!r.ok) return alert('Card udah expired');
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (name || 'card').replace(/[^\w\-]+/g, '_') + '.json';
+  a.click();
+}
+
+async function raw(id) {
+  const r = await fetch('/api/cards/' + id, { headers: hdr() });
+  if (!r.ok) return alert('Card udah expired');
+  const e = await r.json();
+  $('viewer').innerHTML = '<div class="box"><div class="mut">Raw prompt dari Janitor (buat debug parser):</div><pre>' + esc(e.raw) + '</pre><div class="row"><button class="sec" onclick="document.getElementById(\'viewer\').innerHTML=\'\'">Tutup</button></div></div>';
+  $('viewer').scrollIntoView();
+}
+
+async function del(id) {
+  await fetch('/api/cards/' + id, { method: 'DELETE', headers: hdr() });
+  load();
+}
+
+load();
+setInterval(load, 15000);
+</script>
+</body>
+</html>
