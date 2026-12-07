@@ -17,6 +17,7 @@
   .box .mut { margin-top:8px; }
   .mut { color:var(--mut); font-size:13px; }
   code { background:#10131a; padding:2px 6px; border-radius:6px; word-break:break-all; }
+  textarea { width:100%; padding:10px; border-radius:8px; border:1px solid #333a49; background:#10131a; color:var(--fg); font-size:14px; font-family:inherit; }
   pre { white-space:pre-wrap; word-break:break-word; background:#10131a; padding:10px; border-radius:8px; max-height:50vh; overflow:auto; font-size:12px; }
 </style>
 </head>
@@ -61,7 +62,8 @@ async function load() {
         <input id="n-${c.id}" value="${esc(c.name)}">
         <input id="l-${c.id}" placeholder="link bot / alamat gambar" value="${esc(c.link)}" style="margin-top:8px">
         <div class="row"><button class="sec" onclick="lnk('${c.id}')">Ambil dari link</button><button class="sec" onclick="pasteImg('${c.id}')">Tempel foto</button><button class="sec" onclick="pick('${c.id}')">Upload foto</button></div>
-        <div class="mut">Hilang ±${mins} menit lagi · intro: ${c.greetings} · foto: ${c.hasAvatar ? 'ada ✓' : 'belum'} · prompt ${c.rawLength} karakter</div>
+        <div class="row"><button class="sec" onclick="kw('${c.id}')">Keyword lore</button><button class="sec" onclick="lore('${c.id}')">Lihat lore</button></div>
+        <div class="mut">Hilang ±${mins} menit lagi · intro: ${c.greetings} · foto: ${c.hasAvatar ? 'ada ✓' : 'belum'} · pesan: ${c.reqCount} · lore: ${c.loreCount}</div>
         <div class="row">
           ${c.hasAvatar ? `<button onclick="dlpng('${c.id}')">Download PNG</button>` : ''}
           <button class="sec" onclick="dl('${c.id}')">Download JSON</button>
@@ -113,6 +115,43 @@ async function pasteImg(id) {
   } catch (e) {
     alert('Browser ga ngizinin baca clipboard, pakai Upload');
   }
+}
+
+async function kw(id) {
+  const r = await fetch('/api/cards/' + id + '/keywords', { headers: hdr() });
+  if (!r.ok) return alert('Card udah expired');
+  const j = await r.json();
+  $('viewer').innerHTML = '<div class="box"><div class="mut">Daftar kata pemicu (pisah koma). Hapus yang ga perlu, tambah kata sendiri:</div>'
+    + '<textarea id="kwtext" rows="6">' + esc(j.keywords.join(', ')) + '</textarea>'
+    + '<div class="row"><input id="kwn" type="number" value="15" min="3" max="60" style="width:90px"><button onclick="kwmake()">Buat pesan</button><button class="sec" onclick="document.getElementById(\'viewer\').innerHTML=\'\'">Tutup</button></div>'
+    + '<div class="mut">Kata per pesan (kalau entry banyak yang kelewat, kecilin angkanya)</div><div id="kwout"></div></div>';
+  $('viewer').scrollIntoView();
+}
+
+function kwmake() {
+  const words = $('kwtext').value.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean);
+  const n = Math.max(3, parseInt($('kwn').value) || 15);
+  window._kw = [];
+  for (let i = 0; i < words.length; i += n) window._kw.push(words.slice(i, i + n).join(', '));
+  $('kwout').innerHTML = window._kw.map((m, i) => '<div class="mut" style="margin-top:12px">Pesan ' + (i + 1) + '</div><pre>' + esc(m) + '</pre><div class="row"><button class="sec" onclick="copyKw(' + i + ')">Salin</button></div>').join('');
+}
+
+async function copyKw(i) {
+  try { await navigator.clipboard.writeText(window._kw[i]); alert('Disalin ✓'); } catch (e) { alert('Gagal nyalin, tahan teksnya lalu salin manual'); }
+}
+
+async function lore(id) {
+  const r = await fetch('/api/cards/' + id, { headers: hdr() });
+  if (!r.ok) return alert('Card udah expired');
+  const e = await r.json();
+  const n = e.reqCount || 1;
+  const entries = Object.entries(e.extras || {});
+  const lo = entries.filter(([, c]) => c < n), stable = entries.length - lo.length;
+  let h = '<div class="box"><div class="mut">Pesan terpantau: ' + n + '. Blok yang selalu ada (dianggap bawaan sistem): ' + stable + '. Blok yang ga selalu muncul (kemungkinan lorebook): ' + lo.length + '.' + (n < 2 ? ' Kirim minimal 2 pesan biar bisa dibedain.' : '') + '</div>';
+  h += lo.map(([b, c]) => '<div class="mut" style="margin-top:10px">muncul ' + c + 'x dari ' + n + '</div><pre>' + esc(b) + '</pre>').join('');
+  h += '<div class="row"><button class="sec" onclick="document.getElementById(\'viewer\').innerHTML=\'\'">Tutup</button></div></div>';
+  $('viewer').innerHTML = h;
+  $('viewer').scrollIntoView();
 }
 
 function pick(id) {
