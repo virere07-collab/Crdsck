@@ -107,6 +107,55 @@ function parseJanitor(text) {
   return { name, description: fix(description), personality: '', scenario: fix(scenario), mes_example: fix(mes_example) };
 }
 
+// ---- Lorebook: kumpulin blok teks "ekstra" yang ga selalu muncul di prompt ----
+function extrasOf(text) {
+  let rest = text;
+  const re = /<([^<>\/\n]{1,60})>([\s\S]*?)<\/\1>/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const tag = m[1].trim();
+    if (/Persona$/i.test(tag) || /^scenario$/i.test(tag) || /example/i.test(tag)) rest = rest.replace(m[0], '');
+  }
+  return rest.split(/\n\s*\n/).map((b) => b.trim()).filter((b) => b.length > 0 && b.length <= 6000);
+}
+function countExtras(text) {
+  const o = {};
+  for (const b of new Set(extrasOf(text))) o[b] = 1;
+  return o;
+}
+function loreBlocks(e) {
+  const n = e.reqCount || 1;
+  return Object.entries(e.extras || {}).filter(([, c]) => c < n).map(([b]) => b);
+}
+
+const STOP = new Set(('that with have this from they their them were would could there about which when what will been into just like only more than then some such also even very much over after before because while where every other being still never always '
+  + 'user char said says back down away again around through without within between under against another these those here your yours mine into onto upon each both many most must might should shall does done doing made make makes take took know known knew come came goes going gone want wanted look looked looks seem seems feel felt little something nothing everything anything someone anyone '
+  + 'yang dengan untuk dari dalam pada adalah itu ini dia mereka kamu aku saya tidak bisa akan sudah masih juga atau karena tetapi').split(' '));
+function suggestKeywords(e) {
+  const c = e.card;
+  const text = [c.description, c.scenario, c.first_mes, ...(c.alternate_greetings || [])].join('\n').replace(/\{\{[^}]*\}\}/g, ' ');
+  const all = new Map();
+  const caps = new Map();
+  for (const w of text.match(/[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’-]{2,}/g) || []) {
+    const k = w.toLowerCase().replace(/['’]s$/, '');
+    if (STOP.has(k)) continue;
+    all.set(k, (all.get(k) || 0) + 1);
+    if (/^[A-ZÀ-Þ]/.test(w)) caps.set(k, (caps.get(k) || 0) + 1);
+  }
+  const out = [];
+  const name = (c.name || '').toLowerCase();
+  if (name && name !== 'unknown') out.push(name);
+  const scored = [];
+  for (const [k, n] of all) {
+    if (k === name || k.length < 4) continue;
+    const cn = caps.get(k) || 0;
+    if (cn >= 2 || n >= 4) scored.push([k, n + cn]);
+  }
+  scored.sort((a, b) => b[1] - a[1]);
+  for (const [k] of scored) { if (out.length >= 40) break; out.push(k); }
+  return out;
+}
+
 function buildEntry(messages) {
   const systems = messages.filter((m) => m.role === 'system').map((m) => textOf(m.content));
   const systemText = systems.join('\n\n');
@@ -114,7 +163,9 @@ function buildEntry(messages) {
   const parsed = parseJanitor(systemText);
   return {
     id: crypto.randomBytes(6).toString('hex'),
-    hash: sha(systemText),
+    hash: sha(parsed.name + '|' + parsed.description + '|' + parsed.scenario),
+    reqCount: 1,
+    extras: countExtras(systemText),
     createdAt: Date.now(),
     raw: systemText,
     messageCount: messages.length,
@@ -148,6 +199,11 @@ app.post('/v1/chat/completions', (req, res) => {
     if (dup) {
       dup.createdAt = Date.now();
       name = dup.card.name;
+      dup.reqCount = (dup.reqCount || 1) + 1;
+      dup.raw = entry.raw;
+      for (const b of Object.keys(entry.extras)) {
+        if (b in dup.extras || Object.keys(dup.extras).length < 300) dup.extras[b] = (dup.extras[b] || 0) + 1;
+      }
       const g = entry.card.first_mes;
       if (g && g !== dup.card.first_mes && !dup.card.alternate_greetings.includes(g)) dup.card.alternate_greetings.push(g);
     }
@@ -187,7 +243,7 @@ app.get('/api/cards', (req, res) => {
   const key = needKey(req, res); if (!key) return;
   res.json(getList(key).map((e) => ({
     id: e.id, name: e.card.name, createdAt: e.createdAt, expiresAt: e.createdAt + TTL,
-    hasFirst: !!e.card.first_mes, hasAvatar: !!e.avatar, link: e.link || '', greetings: (e.card.first_mes ? 1 : 0) + e.card.alternate_greetings.length, rawLength: e.raw.length,
+    hasFirst: !!e.card.first_mes, hasAvatar: !!e.avatar, link: e.link || '', reqCount: e.reqCount || 1, loreCount: loreBlocks(e).length, greetings: (e.card.first_mes ? 1 : 0) + e.card.alternate_greetings.length, rawLength: e.raw.length,
   })));
 });
 
@@ -262,6 +318,16 @@ function makeCard(e, nameOverride) {
     creator_notes: e.notes || '', system_prompt: '', post_history_instructions: '',
     alternate_greetings: c.alternate_greetings || [], tags: [], creator: '', character_version: '1', extensions: {},
   };
+  const lore = loreBlocks(e);
+  if (lore.length) {
+    data.character_book = {
+      name: (c.name || 'Lore') + ' lore', description: '', scan_depth: 50, token_budget: 1000, recursive_scanning: false, extensions: {},
+      entries: lore.map((b, i) => ({
+        id: i, keys: [], secondary_keys: [], comment: 'entry ' + (i + 1), content: b, constant: true, selective: false,
+        insertion_order: i, enabled: true, position: 'before_char', use_regex: false, extensions: {},
+      })),
+    };
+  }
   return { spec: 'chara_card_v2', spec_version: '2.0', ...data, data };
 }
 
@@ -321,6 +387,13 @@ app.post('/api/cards/:id/avatar', express.raw({ type: '*/*', limit: '8mb' }), (r
   res.json({ ok: true });
 });
 
+app.get('/api/cards/:id/keywords', (req, res) => {
+  const key = needKey(req, res); if (!key) return;
+  const e = getList(key).find((x) => x.id === req.params.id);
+  if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
+  res.json({ keywords: suggestKeywords(e) });
+});
+
 app.get('/api/cards/:id/png', async (req, res) => {
   const key = needKey(req, res); if (!key) return;
   const e = getList(key).find((x) => x.id === req.params.id);
@@ -352,4 +425,4 @@ setInterval(() => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('jalan di port ' + PORT));
-  
+    
