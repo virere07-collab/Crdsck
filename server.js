@@ -187,7 +187,7 @@ app.get('/api/cards', (req, res) => {
   const key = needKey(req, res); if (!key) return;
   res.json(getList(key).map((e) => ({
     id: e.id, name: e.card.name, createdAt: e.createdAt, expiresAt: e.createdAt + TTL,
-    hasFirst: !!e.card.first_mes, greetings: (e.card.first_mes ? 1 : 0) + e.card.alternate_greetings.length, rawLength: e.raw.length,
+    hasFirst: !!e.card.first_mes, hasAvatar: !!e.avatar, link: e.link || '', greetings: (e.card.first_mes ? 1 : 0) + e.card.alternate_greetings.length, rawLength: e.raw.length,
   })));
 });
 
@@ -195,23 +195,127 @@ app.get('/api/cards/:id', (req, res) => {
   const key = needKey(req, res); if (!key) return;
   const e = getList(key).find((x) => x.id === req.params.id);
   if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
-  res.json(e);
+  res.json({ ...e, avatar: undefined, hasAvatar: !!e.avatar });
 });
+
+// ---- PNG + metadata kartu ST (chunk tEXt "chara") ----
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngWithChara(png, jsonStr) {
+  const b64 = Buffer.from(jsonStr, 'utf8').toString('base64');
+  const data = Buffer.concat([Buffer.from('chara\0', 'latin1'), Buffer.from(b64, 'latin1')]);
+  const type = Buffer.from('tEXt', 'latin1');
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([type, data])));
+  const chunk = Buffer.concat([len, type, data, crc]);
+  const iend = png.lastIndexOf(Buffer.from('IEND', 'latin1')) - 4;
+  return Buffer.concat([png.subarray(0, iend), chunk, png.subarray(iend)]);
+}
+
+let Jimp = null;
+try { Jimp = require('jimp'); } catch (e) { /* opsional */ }
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+let webpLib = null;
+try { webpLib = require('@cwasm/webp'); } catch (e) { /* opsional */ }
+const isWebp = (b) => b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP';
+async function toPng(buf) {
+  if (isWebp(buf) && webpLib && Jimp) {
+    const { width, height, data } = webpLib.decode(buf);
+    const img = new Jimp({ data: Buffer.from(data.buffer, data.byteOffset, data.byteLength), width, height });
+    return await img.getBufferAsync(Jimp.MIME_PNG);
+  }
+  if (Jimp) {
+    try { const img = await Jimp.read(buf); return await img.getBufferAsync(Jimp.MIME_PNG); } catch (e) { /* coba fallback */ }
+  }
+  if (buf.subarray(0, 8).equals(PNG_MAGIC)) return buf;
+  throw new Error('format foto ga didukung');
+}
+
+// ---- Ambil info dari link halaman bot ----
+const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+function getMeta(html, prop) {
+  const p = prop.replace(/[:.]/g, '\\$&');
+  const a = html.match(new RegExp('<meta[^>]+(?:property|name)=["\']' + p + '["\'][^>]*content=["\']([^"\']*)["\']', 'i'));
+  const b = html.match(new RegExp('<meta[^>]+content=["\']([^"\']*)["\'][^>]*(?:property|name)=["\']' + p + '["\']', 'i'));
+  const v = (a && a[1]) || (b && b[1]) || '';
+  return v.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+}
+
+function makeCard(e, nameOverride) {
+  const c = { ...e.card };
+  if (nameOverride) c.name = String(nameOverride).slice(0, 100);
+  const data = {
+    name: c.name, description: c.description, personality: c.personality, scenario: c.scenario,
+    first_mes: c.first_mes, mes_example: c.mes_example,
+    creator_notes: e.notes || '', system_prompt: '', post_history_instructions: '',
+    alternate_greetings: c.alternate_greetings || [], tags: [], creator: '', character_version: '1', extensions: {},
+  };
+  return { spec: 'chara_card_v2', spec_version: '2.0', ...data, data };
+}
 
 app.get('/api/cards/:id/download', (req, res) => {
   const key = needKey(req, res); if (!key) return;
   const e = getList(key).find((x) => x.id === req.params.id);
   if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
-  const c = { ...e.card };
-  if (req.query.name) c.name = String(req.query.name).slice(0, 100);
-  const data = {
-    name: c.name, description: c.description, personality: c.personality, scenario: c.scenario,
-    first_mes: c.first_mes, mes_example: c.mes_example,
-    creator_notes: '', system_prompt: '', post_history_instructions: '',
-    alternate_greetings: c.alternate_greetings || [], tags: [], creator: '', character_version: '1', extensions: {},
-  };
-  const card = { spec: 'chara_card_v2', spec_version: '2.0', ...data, data };
-  res.json(card);
+  res.json(makeCard(e, req.query.name));
+});
+
+app.post('/api/cards/:id/link', async (req, res) => {
+  const key = needKey(req, res); if (!key) return;
+  const e = getList(key).find((x) => x.id === req.params.id);
+  if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
+  let url;
+  try { url = new URL(String(req.body.url || '')); } catch (err) { return res.status(400).json({ error: 'link ga valid' }); }
+  if (url.protocol !== 'https:' || !/(^|\.)janitorai\.com$/i.test(url.hostname)) {
+    return res.status(400).json({ error: 'link harus https dari janitorai.com' });
+  }
+  try {
+    const page = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html' }, redirect: 'follow', signal: AbortSignal.timeout(15000) });
+    if (!page.ok) return res.status(502).json({ error: 'halaman balas status ' + page.status });
+    const html = await page.text();
+    const imgUrl = getMeta(html, 'og:image') || getMeta(html, 'twitter:image');
+    const desc = getMeta(html, 'og:description');
+    if (desc) e.notes = desc;
+    if (imgUrl) {
+      const iu = new URL(imgUrl, url);
+      if (iu.protocol !== 'https:') throw new Error('alamat foto bukan https');
+      const ir = await fetch(iu, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(15000) });
+      if (!ir.ok) throw new Error('foto balas status ' + ir.status);
+      const buf = Buffer.from(await ir.arrayBuffer());
+      if (buf.length > 8 * 1024 * 1024) throw new Error('foto kegedean');
+      e.avatar = buf;
+      e.avatarType = ir.headers.get('content-type') || '';
+    }
+    e.link = url.href;
+    res.json({ ok: true, image: !!e.avatar, notes: !!desc });
+  } catch (err) {
+    res.status(502).json({ error: 'gagal ambil: ' + err.message });
+  }
+});
+
+app.get('/api/cards/:id/png', async (req, res) => {
+  const key = needKey(req, res); if (!key) return;
+  const e = getList(key).find((x) => x.id === req.params.id);
+  if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
+  if (!e.avatar) return res.status(400).json({ error: 'belum ada foto, tempel link dulu' });
+  let png;
+  try { png = await toPng(e.avatar); } catch (err) {
+    return res.status(415).json({ error: 'format foto (' + (e.avatarType || '?') + ') ga didukung, pakai Download JSON' });
+  }
+  res.set('Content-Type', 'image/png');
+  res.send(pngWithChara(png, JSON.stringify(makeCard(e, req.query.name))));
 });
 
 app.delete('/api/cards/:id', (req, res) => {
