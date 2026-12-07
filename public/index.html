@@ -34,6 +34,7 @@
 <div id="list"></div>
 <div id="viewer"></div>
 
+<input type="file" id="file" accept="image/*" hidden>
 <script>
 const $ = (id) => document.getElementById(id);
 $('url').textContent = location.origin + '/v1/chat/completions';
@@ -57,7 +58,7 @@ async function load() {
       const mins = Math.max(0, Math.ceil((c.expiresAt - Date.now()) / 60000));
       return `<div class="box">
         <input id="n-${c.id}" value="${esc(c.name)}">
-        <div class="row"><input id="l-${c.id}" placeholder="tempel link bot Janitor (buat foto)" value="${esc(c.link)}" style="flex:1;min-width:0"><button class="sec" onclick="lnk('${c.id}')">${c.hasAvatar ? 'Foto ✓' : 'Ambil foto'}</button></div>
+        <div class="row"><input id="l-${c.id}" placeholder="link bot / alamat gambar" value="${esc(c.link)}" style="flex:1;min-width:0"><button class="sec" onclick="lnk('${c.id}')">${c.hasAvatar ? 'Foto ✓' : 'Ambil foto'}</button><button class="sec" onclick="pasteImg('${c.id}')">Tempel</button><button class="sec" onclick="pick('${c.id}')">Upload</button></div>
         <div class="mut">Hilang ±${mins} menit lagi · intro: ${c.greetings} · prompt ${c.rawLength} karakter</div>
         <div class="row">
           ${c.hasAvatar ? `<button onclick="dlpng('${c.id}')">Download PNG</button>` : ''}
@@ -78,6 +79,39 @@ async function dl(id) {
   a.href = URL.createObjectURL(blob);
   a.download = (name || 'card').replace(/[^\w\-]+/g, '_') + '.json';
   a.click();
+}
+
+async function pasteImg(id) {
+  try {
+    const items = await navigator.clipboard.read();
+    for (const it of items) {
+      const type = it.types.find((x) => x.startsWith('image/'));
+      if (type) {
+        const blob = await it.getType(type);
+        const r = await fetch('/api/cards/' + id + '/avatar', { method: 'POST', headers: { ...hdr(), 'content-type': type }, body: blob });
+        alert(r.ok ? 'Foto masuk ✓' : 'Gagal upload');
+        return load();
+      }
+    }
+    const text = (await navigator.clipboard.readText()).trim();
+    if (/^https:\/\//.test(text)) { $('l-' + id).value = text; return lnk(id); }
+    alert('Clipboard-nya ga ada foto atau link');
+  } catch (e) {
+    alert('Browser ga ngizinin baca clipboard, pakai Upload');
+  }
+}
+
+function pick(id) {
+  const f = $('file');
+  f.onchange = async () => {
+    const file = f.files[0];
+    if (!file) return;
+    const r = await fetch('/api/cards/' + id + '/avatar', { method: 'POST', headers: { ...hdr(), 'content-type': file.type || 'image/webp' }, body: file });
+    alert(r.ok ? 'Foto masuk ✓' : 'Gagal upload');
+    f.value = '';
+    load();
+  };
+  f.click();
 }
 
 async function lnk(id) {
