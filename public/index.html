@@ -62,8 +62,8 @@ async function load() {
         <input id="n-${c.id}" value="${esc(c.name)}">
         <input id="l-${c.id}" placeholder="link bot / alamat gambar" value="${esc(c.link)}" style="margin-top:8px">
         <div class="row"><button class="sec" onclick="lnk('${c.id}')">Ambil dari link</button><button class="sec" onclick="pasteImg('${c.id}')">Tempel foto</button><button class="sec" onclick="pick('${c.id}')">Upload foto</button></div>
-        <div class="row"><button class="sec" onclick="kw('${c.id}')">Keyword lore</button><button class="sec" onclick="lore('${c.id}')">Lihat lore</button></div>
-        <div class="mut">Hilang ±${mins} menit lagi · intro: ${c.greetings} · foto: ${c.hasAvatar ? 'ada ✓' : 'belum'} · pesan: ${c.reqCount} · lore: ${c.loreCount}</div>
+        <div class="row"><button class="sec" onclick="kw('${c.id}')">Keyword lore</button><button class="sec" onclick="lore('${c.id}')">Lihat lore</button><button class="sec" onclick="impLore('${c.id}')">Impor lorebook</button></div>
+        <div class="mut">Hilang ±${mins} menit lagi · intro: ${c.greetings} · foto: ${c.hasAvatar ? 'ada ✓' : 'belum'} · pesan: ${c.reqCount} · lore: ${c.loreImported ? c.loreImported + ' (impor)' : c.loreCount}</div>
         <div class="row">
           ${c.hasAvatar ? `<button onclick="dlpng('${c.id}')">Download PNG</button>` : ''}
           <button class="sec" onclick="dl('${c.id}')">Download JSON</button>
@@ -117,13 +117,35 @@ async function pasteImg(id) {
   }
 }
 
+function impLore(id) {
+  $('viewer').innerHTML = '<div class="box"><div class="mut">Tempel isi lorebook (JSON dari Janitor), atau pilih file-nya:</div>'
+    + '<textarea id="lotext" rows="6" placeholder="[ { &quot;content&quot;: ... } ]"></textarea>'
+    + '<div class="row"><input type="file" id="lf" accept=".json,.txt,application/json,text/plain" style="width:auto"></div>'
+    + '<div class="row"><button onclick="impDo(\'' + id + '\')">Impor</button><button class="sec" onclick="impPaste()">Tempel dari clipboard</button><button class="sec" onclick="document.getElementById(\'viewer\').innerHTML=\'\'">Tutup</button></div></div>';
+  $('lf').onchange = async () => { const f = $('lf').files[0]; if (f) $('lotext').value = await f.text(); };
+  $('viewer').scrollIntoView();
+}
+
+async function impPaste() {
+  try { $('lotext').value = await navigator.clipboard.readText(); } catch (e) { alert('Ga bisa baca clipboard, tempel manual ke kotak'); }
+}
+
+async function impDo(id) {
+  const text = $('lotext').value.trim();
+  if (!text) return alert('Kotaknya masih kosong');
+  const r = await fetch('/api/cards/' + id + '/lorebook', { method: 'POST', headers: { ...hdr(), 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+  const j = await r.json();
+  alert(r.ok ? j.count + ' entry lorebook masuk ✓' : j.error);
+  if (r.ok) { $('viewer').innerHTML = ''; load(); }
+}
+
 async function kw(id) {
   const r = await fetch('/api/cards/' + id + '/keywords', { headers: hdr() });
   if (!r.ok) return alert('Card udah expired');
   const j = await r.json();
-  $('viewer').innerHTML = '<div class="box"><div class="mut">Daftar kata pemicu (pisah koma). Hapus yang ga perlu, tambah kata sendiri:</div>'
+  $('viewer').innerHTML = '<div class="box"><div class="mut">Daftar kata pemicu (pisah koma). Saran otomatis cuma nama yang ketemu di definisi. Kalau lorebook-nya kebuka, tap Kosongkan lalu tempel keys dari lorebook-nya di sini:</div>'
     + '<textarea id="kwtext" rows="6">' + esc(j.keywords.join(', ')) + '</textarea>'
-    + '<div class="row"><input id="kwn" type="number" value="15" min="3" max="60" style="width:90px"><button onclick="kwmake()">Buat pesan</button><button class="sec" onclick="document.getElementById(\'viewer\').innerHTML=\'\'">Tutup</button></div>'
+    + '<div class="row"><input id="kwn" type="number" value="15" min="3" max="60" style="width:90px"><button onclick="kwmake()">Buat pesan</button><button class="sec" onclick="document.getElementById(\'kwtext\').value=\'\'">Kosongkan</button><button class="sec" onclick="document.getElementById(\'viewer\').innerHTML=\'\'">Tutup</button></div>'
     + '<div class="mut">Kata per pesan (kalau entry banyak yang kelewat, kecilin angkanya)</div><div id="kwout"></div></div>';
   $('viewer').scrollIntoView();
 }
@@ -149,6 +171,7 @@ async function lore(id) {
   const lo = entries.filter(([, c]) => c < n), stable = entries.length - lo.length;
   let h = '<div class="box"><div class="mut">Pesan terpantau: ' + n + '. Blok yang selalu ada (dianggap bawaan sistem): ' + stable + '. Blok yang ga selalu muncul (kemungkinan lorebook): ' + lo.length + '.' + (n < 2 ? ' Kirim minimal 2 pesan biar bisa dibedain.' : '') + '</div>';
   h += lo.map(([b, c]) => '<div class="mut" style="margin-top:10px">muncul ' + c + 'x dari ' + n + '</div><pre>' + esc(b) + '</pre>').join('');
+  h += '<div class="mut" style="margin-top:14px">Blok yang selalu muncul (cek, siapa tahu ada isi lore di sini):</div>' + entries.filter(([, c]) => c >= n).map(([b]) => '<pre>' + esc(b.slice(0, 800)) + '</pre>').join('');
   h += '<div class="row"><button class="sec" onclick="document.getElementById(\'viewer\').innerHTML=\'\'">Tutup</button></div></div>';
   $('viewer').innerHTML = h;
   $('viewer').scrollIntoView();
@@ -192,7 +215,7 @@ async function raw(id) {
   const r = await fetch('/api/cards/' + id, { headers: hdr() });
   if (!r.ok) return alert('Card udah expired');
   const e = await r.json();
-  $('viewer').innerHTML = '<div class="box"><div class="mut">Raw prompt dari Janitor (buat debug parser):</div><pre>' + esc(e.raw) + '</pre><div class="row"><button class="sec" onclick="document.getElementById(\'viewer\').innerHTML=\'\'">Tutup</button></div></div>';
+  $('viewer').innerHTML = '<div class="box"><div class="mut">Raw prompt dari Janitor (buat debug parser):</div><pre>' + esc(e.rawAll || e.raw) + '</pre><div class="row"><button class="sec" onclick="document.getElementById(\'viewer\').innerHTML=\'\'">Tutup</button></div></div>';
   $('viewer').scrollIntoView();
 }
 
