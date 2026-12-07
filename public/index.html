@@ -55,7 +55,7 @@ async function load() {
       const mins = Math.max(0, Math.ceil((c.expiresAt - Date.now()) / 60000));
       return `<div class="box">
         <input id="n-${c.id}" value="${esc(c.name)}">
-        <div class="mut">Hilang ±${mins} menit lagi · first message: ${c.hasFirst ? 'ada' : 'ga ada'} · prompt ${c.rawLength} karakter</div>
+        <div class="mut">Hilang ±${mins} menit lagi · intro: ${c.greetings} · prompt ${c.rawLength} karakter</div>
         <div class="row">
           <button onclick="dl('${c.id}')">Download JSON</button>
           <button class="sec" onclick="raw('${c.id}')">Lihat raw</button>
