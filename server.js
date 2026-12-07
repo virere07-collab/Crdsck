@@ -134,25 +134,30 @@ const STOP = new Set(('that with have this from they their them were would could
 function suggestKeywords(e) {
   const c = e.card;
   const text = [c.description, c.scenario, c.first_mes, ...(c.alternate_greetings || [])].join('\n').replace(/\{\{[^}]*\}\}/g, ' ');
-  const all = new Map();
-  const caps = new Map();
+  // kata label kayak "Name:", "Hair:", "Traits:" bukan nama orang/tempat
+  const labels = new Set();
+  for (const m of text.matchAll(/([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’ \/-]{0,30}?)\s*:/g)) {
+    for (const w of m[1].split(/[\s\/]+/)) labels.add(w.toLowerCase());
+  }
+  const capCount = new Map();
+  const lowerCount = new Map();
   for (const w of text.match(/[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’-]{2,}/g) || []) {
     const k = w.toLowerCase().replace(/['’]s$/, '');
-    if (STOP.has(k)) continue;
-    all.set(k, (all.get(k) || 0) + 1);
-    if (/^[A-ZÀ-Þ]/.test(w)) caps.set(k, (caps.get(k) || 0) + 1);
+    if (STOP.has(k) || labels.has(k)) continue;
+    if (/^[A-ZÀ-Þ]/.test(w)) capCount.set(k, (capCount.get(k) || 0) + 1);
+    else lowerCount.set(k, (lowerCount.get(k) || 0) + 1);
   }
   const out = [];
   const name = (c.name || '').toLowerCase();
   if (name && name !== 'unknown') out.push(name);
   const scored = [];
-  for (const [k, n] of all) {
-    if (k === name || k.length < 4) continue;
-    const cn = caps.get(k) || 0;
-    if (cn >= 2 || n >= 4) scored.push([k, n + cn]);
+  for (const [k, n] of capCount) {
+    if (k === name || k.length < 3) continue;
+    if (lowerCount.get(k)) continue; // pernah muncul huruf kecil = kata biasa, bukan nama
+    scored.push([k, n]);
   }
   scored.sort((a, b) => b[1] - a[1]);
-  for (const [k] of scored) { if (out.length >= 40) break; out.push(k); }
+  for (const [k] of scored) { if (out.length >= 30) break; out.push(k); }
   return out;
 }
 
@@ -168,6 +173,7 @@ function buildEntry(messages) {
     extras: countExtras(systemText),
     createdAt: Date.now(),
     raw: systemText,
+    rawAll: messages.map((m, i) => '#' + (i + 1) + ' [' + m.role + ']\n' + (m.role === 'system' ? textOf(m.content) : textOf(m.content).slice(0, 2000))).join('\n\n----\n\n'),
     messageCount: messages.length,
     card: { ...parsed, first_mes: fix(firstAssistant ? textOf(firstAssistant.content) : ''), alternate_greetings: [] },
   };
@@ -201,6 +207,7 @@ app.post('/v1/chat/completions', (req, res) => {
       name = dup.card.name;
       dup.reqCount = (dup.reqCount || 1) + 1;
       dup.raw = entry.raw;
+      dup.rawAll = entry.rawAll;
       for (const b of Object.keys(entry.extras)) {
         if (b in dup.extras || Object.keys(dup.extras).length < 300) dup.extras[b] = (dup.extras[b] || 0) + 1;
       }
@@ -243,7 +250,7 @@ app.get('/api/cards', (req, res) => {
   const key = needKey(req, res); if (!key) return;
   res.json(getList(key).map((e) => ({
     id: e.id, name: e.card.name, createdAt: e.createdAt, expiresAt: e.createdAt + TTL,
-    hasFirst: !!e.card.first_mes, hasAvatar: !!e.avatar, link: e.link || '', reqCount: e.reqCount || 1, loreCount: loreBlocks(e).length, greetings: (e.card.first_mes ? 1 : 0) + e.card.alternate_greetings.length, rawLength: e.raw.length,
+    hasFirst: !!e.card.first_mes, hasAvatar: !!e.avatar, link: e.link || '', reqCount: e.reqCount || 1, loreCount: loreBlocks(e).length, loreImported: e.lorebook ? e.lorebook.entries.length : 0, greetings: (e.card.first_mes ? 1 : 0) + e.card.alternate_greetings.length, rawLength: e.raw.length,
   })));
 });
 
@@ -309,6 +316,49 @@ function getMeta(html, prop) {
   return v.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 }
 
+// ---- Impor lorebook Janitor (JSON hasil copy dari editor) -> character_book ST ----
+function convertJanitorLore(raw, charName) {
+  const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.entries) ? raw.entries : null);
+  if (!list) throw new Error('format ga dikenali (harusnya daftar entry berformat JSON)');
+  const splitKeys = (x) => (Array.isArray(x) ? x : String(x || '').split(',')).map((k) => String(k).trim()).filter(Boolean);
+  const entries = list
+    .filter((x) => x && typeof x.content === 'string' && x.content.trim())
+    .map((x, i) => {
+      const keys = splitKeys(x.key && x.key.length ? x.key : x.keysRaw);
+      const secondary = splitKeys(x.keysecondary && x.keysecondary.length ? x.keysecondary : x.keysecondaryRaw);
+      return {
+        id: i,
+        keys,
+        secondary_keys: secondary,
+        comment: x.name || x.comment || keys[0] || 'entry ' + (i + 1),
+        content: fix(x.content),
+        constant: !!x.constant,
+        selective: secondary.length > 0,
+        insertion_order: Number(x.insertion_order) || (i + 1) * 100,
+        enabled: x.enabled !== false,
+        position: 'before_char',
+        case_sensitive: !!x.case_sensitive,
+        use_regex: false,
+        extensions: {},
+      };
+    });
+  if (!entries.length) throw new Error('ga ada entry yang bisa dibaca');
+  return { name: (charName || 'Lore') + ' lore', description: '', scan_depth: 50, token_budget: 2000, recursive_scanning: false, extensions: {}, entries };
+}
+
+app.post('/api/cards/:id/lorebook', (req, res) => {
+  const key = needKey(req, res); if (!key) return;
+  const e = getList(key).find((x) => x.id === req.params.id);
+  if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
+  try {
+    const raw = JSON.parse(String(req.body.text || ''));
+    e.lorebook = convertJanitorLore(raw, e.card.name);
+    res.json({ ok: true, count: e.lorebook.entries.length });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof SyntaxError ? 'bukan JSON yang valid (mungkin teksnya kepotong waktu disalin)' : err.message });
+  }
+});
+
 function makeCard(e, nameOverride) {
   const c = { ...e.card };
   if (nameOverride) c.name = String(nameOverride).slice(0, 100);
@@ -318,7 +368,8 @@ function makeCard(e, nameOverride) {
     creator_notes: e.notes || '', system_prompt: '', post_history_instructions: '',
     alternate_greetings: c.alternate_greetings || [], tags: [], creator: '', character_version: '1', extensions: {},
   };
-  const lore = loreBlocks(e);
+  const lore = e.lorebook ? [] : loreBlocks(e);
+  if (e.lorebook) data.character_book = e.lorebook;
   if (lore.length) {
     data.character_book = {
       name: (c.name || 'Lore') + ' lore', description: '', scan_depth: 50, token_budget: 1000, recursive_scanning: false, extensions: {},
@@ -390,39 +441,4 @@ app.post('/api/cards/:id/avatar', express.raw({ type: '*/*', limit: '8mb' }), (r
 app.get('/api/cards/:id/keywords', (req, res) => {
   const key = needKey(req, res); if (!key) return;
   const e = getList(key).find((x) => x.id === req.params.id);
-  if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
-  res.json({ keywords: suggestKeywords(e) });
-});
-
-app.get('/api/cards/:id/png', async (req, res) => {
-  const key = needKey(req, res); if (!key) return;
-  const e = getList(key).find((x) => x.id === req.params.id);
-  if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
-  if (!e.avatar) return res.status(400).json({ error: 'belum ada foto, tempel link dulu' });
-  let png;
-  try { png = await toPng(e.avatar); } catch (err) {
-    return res.status(415).json({ error: 'format foto (' + (e.avatarType || '?') + ') ga didukung, pakai Download JSON' });
-  }
-  res.set('Content-Type', 'image/png');
-  res.send(pngWithChara(png, JSON.stringify(makeCard(e, req.query.name))));
-});
-
-app.delete('/api/cards/:id', (req, res) => {
-  const key = needKey(req, res); if (!key) return;
-  const h = sha(key);
-  store.set(h, getList(key).filter((x) => x.id !== req.params.id));
-  res.json({ ok: true });
-});
-
-// bersihin yang expired tiap menit
-setInterval(() => {
-  const now = Date.now();
-  for (const [h, list] of store) {
-    const kept = list.filter((e) => now - e.createdAt < TTL);
-    if (kept.length) store.set(h, kept); else store.delete(h);
-  }
-}, 60 * 1000);
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log('jalan di port ' + PORT));
-    
+  if (!e) return res.status(404).json({ error: 
