@@ -14,6 +14,7 @@
   button { padding:9px 12px; border:0; border-radius:8px; background:var(--acc); color:#222; font-weight:600; font-size:14px; }
   button.sec { background:#2c3342; color:var(--fg); }
   .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .box .mut { margin-top:8px; }
   .mut { color:var(--mut); font-size:13px; }
   code { background:#10131a; padding:2px 6px; border-radius:6px; word-break:break-all; }
   pre { white-space:pre-wrap; word-break:break-word; background:#10131a; padding:10px; border-radius:8px; max-height:50vh; overflow:auto; font-size:12px; }
@@ -58,8 +59,9 @@ async function load() {
       const mins = Math.max(0, Math.ceil((c.expiresAt - Date.now()) / 60000));
       return `<div class="box">
         <input id="n-${c.id}" value="${esc(c.name)}">
-        <div class="row"><input id="l-${c.id}" placeholder="link bot / alamat gambar" value="${esc(c.link)}" style="flex:1;min-width:0"><button class="sec" onclick="lnk('${c.id}')">${c.hasAvatar ? 'Foto ✓' : 'Ambil foto'}</button><button class="sec" onclick="pasteImg('${c.id}')">Tempel</button><button class="sec" onclick="pick('${c.id}')">Upload</button></div>
-        <div class="mut">Hilang ±${mins} menit lagi · intro: ${c.greetings} · prompt ${c.rawLength} karakter</div>
+        <input id="l-${c.id}" placeholder="link bot / alamat gambar" value="${esc(c.link)}" style="margin-top:8px">
+        <div class="row"><button class="sec" onclick="lnk('${c.id}')">Ambil dari link</button><button class="sec" onclick="pasteImg('${c.id}')">Tempel foto</button><button class="sec" onclick="pick('${c.id}')">Upload foto</button></div>
+        <div class="mut">Hilang ±${mins} menit lagi · intro: ${c.greetings} · foto: ${c.hasAvatar ? 'ada ✓' : 'belum'} · prompt ${c.rawLength} karakter</div>
         <div class="row">
           ${c.hasAvatar ? `<button onclick="dlpng('${c.id}')">Download PNG</button>` : ''}
           <button class="sec" onclick="dl('${c.id}')">Download JSON</button>
@@ -84,7 +86,10 @@ async function dl(id) {
 async function pasteImg(id) {
   try {
     const items = await navigator.clipboard.read();
+    const seen = [];
+    let html = '';
     for (const it of items) {
+      seen.push(...it.types);
       const type = it.types.find((x) => x.startsWith('image/'));
       if (type) {
         const blob = await it.getType(type);
@@ -92,10 +97,19 @@ async function pasteImg(id) {
         alert(r.ok ? 'Foto masuk ✓' : 'Gagal upload');
         return load();
       }
+      if (it.types.includes('text/html')) html = await (await it.getType('text/html')).text();
     }
-    const text = (await navigator.clipboard.readText()).trim();
-    if (/^https:\/\//.test(text)) { $('l-' + id).value = text; return lnk(id); }
-    alert('Clipboard-nya ga ada foto atau link');
+    let url = '';
+    const m = html.match(/src=["'](https:[^"']+)["']/i);
+    if (m) url = m[1].replace(/&amp;/g, '&');
+    if (!url) {
+      let text = '';
+      try { text = await navigator.clipboard.readText(); } catch (e) {}
+      const u = text.match(/https:\/\/\S+/);
+      if (u) url = u[0];
+    }
+    if (url) { $('l-' + id).value = url; return lnk(id); }
+    alert('Clipboard-nya ga ada foto atau link. Isinya: ' + (seen.join(', ') || 'kosong'));
   } catch (e) {
     alert('Browser ga ngizinin baca clipboard, pakai Upload');
   }
