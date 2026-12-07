@@ -46,6 +46,8 @@ function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':
 
 async function load() {
   if ($('key').value.trim().length < 4) { $('list').innerHTML = '<div class="mut">Isi key dulu (min 4 karakter).</div>'; return; }
+  const ae = document.activeElement;
+  if (ae && ae.tagName === 'INPUT' && ae.id !== 'key') return; // jangan ganggu pas lagi ngetik
   try {
     const r = await fetch('/api/cards', { headers: hdr() });
     const cards = await r.json();
@@ -55,9 +57,11 @@ async function load() {
       const mins = Math.max(0, Math.ceil((c.expiresAt - Date.now()) / 60000));
       return `<div class="box">
         <input id="n-${c.id}" value="${esc(c.name)}">
+        <div class="row"><input id="l-${c.id}" placeholder="tempel link bot Janitor (buat foto)" value="${esc(c.link)}" style="flex:1;min-width:0"><button class="sec" onclick="lnk('${c.id}')">${c.hasAvatar ? 'Foto ✓' : 'Ambil foto'}</button></div>
         <div class="mut">Hilang ±${mins} menit lagi · intro: ${c.greetings} · prompt ${c.rawLength} karakter</div>
         <div class="row">
-          <button onclick="dl('${c.id}')">Download JSON</button>
+          ${c.hasAvatar ? `<button onclick="dlpng('${c.id}')">Download PNG</button>` : ''}
+          <button class="sec" onclick="dl('${c.id}')">Download JSON</button>
           <button class="sec" onclick="raw('${c.id}')">Lihat raw</button>
           <button class="sec" onclick="del('${c.id}')">Hapus</button>
         </div></div>`;
@@ -73,6 +77,27 @@ async function dl(id) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = (name || 'card').replace(/[^\w\-]+/g, '_') + '.json';
+  a.click();
+}
+
+async function lnk(id) {
+  const url = $('l-' + id).value.trim();
+  if (!url) return alert('Tempel link bot dulu');
+  const r = await fetch('/api/cards/' + id + '/link', { method: 'POST', headers: { ...hdr(), 'content-type': 'application/json' }, body: JSON.stringify({ url }) });
+  const j = await r.json();
+  alert(r.ok ? (j.image ? 'Foto ketemu ✓' : 'Halaman kebuka tapi ga nemu foto') : j.error);
+  document.activeElement.blur();
+  load();
+}
+
+async function dlpng(id) {
+  const name = $('n-' + id).value;
+  const r = await fetch(`/api/cards/${id}/png?name=${encodeURIComponent(name)}`, { headers: hdr() });
+  if (!r.ok) { const j = await r.json().catch(() => ({})); return alert(j.error || 'gagal'); }
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (name || 'card').replace(/[^\w\-]+/g, '_') + '.png';
   a.click();
 }
 
