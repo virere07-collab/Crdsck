@@ -278,21 +278,27 @@ app.post('/api/cards/:id/link', async (req, res) => {
   if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
   let url;
   try { url = new URL(String(req.body.url || '')); } catch (err) { return res.status(400).json({ error: 'link ga valid' }); }
-  if (url.protocol !== 'https:' || !/(^|\.)janitorai\.com$/i.test(url.hostname)) {
-    return res.status(400).json({ error: 'link harus https dari janitorai.com' });
+  const looksImg = /\.(webp|png|jpe?g|gif)$/i.test(url.pathname);
+  if (url.protocol !== 'https:') return res.status(400).json({ error: 'link harus https' });
+  if (!looksImg && !/(^|\.)janitorai\.com$/i.test(url.hostname)) {
+    return res.status(400).json({ error: 'link harus dari janitorai.com atau alamat gambar langsung' });
   }
   try {
-    const page = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html' }, redirect: 'follow', signal: AbortSignal.timeout(15000) });
-    if (!page.ok) return res.status(502).json({ error: 'halaman balas status ' + page.status });
-    const html = await page.text();
-    const imgUrl = getMeta(html, 'og:image') || getMeta(html, 'twitter:image');
-    const desc = getMeta(html, 'og:description');
-    if (desc) e.notes = desc;
+    let imgUrl = looksImg ? url.href : '';
+    let desc = '';
+    if (!looksImg) {
+      const page = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html' }, redirect: 'follow', signal: AbortSignal.timeout(15000) });
+      if (!page.ok) return res.status(502).json({ error: 'halaman diblok (status ' + page.status + '). Pakai alamat gambar langsung atau Upload foto.' });
+      const html = await page.text();
+      imgUrl = getMeta(html, 'og:image') || getMeta(html, 'twitter:image');
+      desc = getMeta(html, 'og:description');
+      if (desc) e.notes = desc;
+    }
     if (imgUrl) {
       const iu = new URL(imgUrl, url);
       if (iu.protocol !== 'https:') throw new Error('alamat foto bukan https');
-      const ir = await fetch(iu, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(15000) });
-      if (!ir.ok) throw new Error('foto balas status ' + ir.status);
+      const ir = await fetch(iu, { headers: { 'user-agent': UA, referer: 'https://janitorai.com/' }, signal: AbortSignal.timeout(15000) });
+      if (!ir.ok) throw new Error('foto balas status ' + ir.status + ' (coba Upload foto)');
       const buf = Buffer.from(await ir.arrayBuffer());
       if (buf.length > 8 * 1024 * 1024) throw new Error('foto kegedean');
       e.avatar = buf;
@@ -303,6 +309,16 @@ app.post('/api/cards/:id/link', async (req, res) => {
   } catch (err) {
     res.status(502).json({ error: 'gagal ambil: ' + err.message });
   }
+});
+
+app.post('/api/cards/:id/avatar', express.raw({ type: '*/*', limit: '8mb' }), (req, res) => {
+  const key = needKey(req, res); if (!key) return;
+  const e = getList(key).find((x) => x.id === req.params.id);
+  if (!e) return res.status(404).json({ error: 'ga ketemu / udah expired' });
+  if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'file kosong' });
+  e.avatar = req.body;
+  e.avatarType = req.get('content-type') || '';
+  res.json({ ok: true });
 });
 
 app.get('/api/cards/:id/png', async (req, res) => {
@@ -336,4 +352,4 @@ setInterval(() => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('jalan di port ' + PORT));
-    
+  
