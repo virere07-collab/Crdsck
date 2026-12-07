@@ -78,18 +78,47 @@ function parseFields(text) {
   };
 }
 
+// ---- Parser khusus format Janitor: <Nama's Persona>...</Nama's Persona>, <Scenario>...</Scenario> ----
+const USER_TAG = process.env.USER_TAG || 'USERX';
+const fix = (s) => (s || '').split(USER_TAG).join('{{user}}').trim();
+
+function parseJanitor(text) {
+  const blocks = [];
+  const re = /<([^<>\/\n]{1,60})>([\s\S]*?)<\/\1>/g;
+  let m;
+  while ((m = re.exec(text)) !== null) blocks.push([m[1].trim(), m[2].trim()]);
+
+  let name = '', description = '', scenario = '', mes_example = '';
+  for (const [tag, body] of blocks) {
+    const pm = tag.match(/^(.+?)['’]s\s+Persona$/i);
+    if (pm && !name && pm[1].trim().toLowerCase() !== USER_TAG.toLowerCase()) {
+      name = pm[1].trim();
+      description = body;
+    } else if (/^scenario$/i.test(tag) && !scenario) {
+      scenario = body;
+    } else if (/example/i.test(tag) && !mes_example) {
+      mes_example = body;
+    }
+  }
+  if (!name) {
+    const f = parseFields(text);
+    return { name: f.name, description: fix(f.description), personality: fix(f.personality), scenario: fix(f.scenario), mes_example: fix(f.mes_example) };
+  }
+  return { name, description: fix(description), personality: '', scenario: fix(scenario), mes_example: fix(mes_example) };
+}
+
 function buildEntry(messages) {
   const systems = messages.filter((m) => m.role === 'system').map((m) => textOf(m.content));
   const systemText = systems.join('\n\n');
   const firstAssistant = messages.find((m) => m.role === 'assistant');
-  const parsed = parseFields(systemText);
+  const parsed = parseJanitor(systemText);
   return {
     id: crypto.randomBytes(6).toString('hex'),
     hash: sha(systemText),
     createdAt: Date.now(),
     raw: systemText,
     messageCount: messages.length,
-    card: { ...parsed, first_mes: firstAssistant ? textOf(firstAssistant.content) : '' },
+    card: { ...parsed, first_mes: fix(firstAssistant ? textOf(firstAssistant.content) : ''), alternate_greetings: [] },
   };
 }
 
@@ -116,7 +145,12 @@ app.post('/v1/chat/completions', (req, res) => {
     const list = getList(key);
     const entry = buildEntry(messages);
     const dup = list.find((e) => e.hash === entry.hash);
-    if (dup) { dup.createdAt = Date.now(); name = dup.card.name; }
+    if (dup) {
+      dup.createdAt = Date.now();
+      name = dup.card.name;
+      const g = entry.card.first_mes;
+      if (g && g !== dup.card.first_mes && !dup.card.alternate_greetings.includes(g)) dup.card.alternate_greetings.push(g);
+    }
     else {
       list.unshift(entry);
       if (list.length > MAX_PER_USER) list.length = MAX_PER_USER;
@@ -153,7 +187,7 @@ app.get('/api/cards', (req, res) => {
   const key = needKey(req, res); if (!key) return;
   res.json(getList(key).map((e) => ({
     id: e.id, name: e.card.name, createdAt: e.createdAt, expiresAt: e.createdAt + TTL,
-    hasFirst: !!e.card.first_mes, rawLength: e.raw.length,
+    hasFirst: !!e.card.first_mes, greetings: (e.card.first_mes ? 1 : 0) + e.card.alternate_greetings.length, rawLength: e.raw.length,
   })));
 });
 
@@ -174,7 +208,7 @@ app.get('/api/cards/:id/download', (req, res) => {
     name: c.name, description: c.description, personality: c.personality, scenario: c.scenario,
     first_mes: c.first_mes, mes_example: c.mes_example,
     creator_notes: '', system_prompt: '', post_history_instructions: '',
-    alternate_greetings: [], tags: [], creator: '', character_version: '1', extensions: {},
+    alternate_greetings: c.alternate_greetings || [], tags: [], creator: '', character_version: '1', extensions: {},
   };
   const card = { spec: 'chara_card_v2', spec_version: '2.0', ...data, data };
   res.json(card);
@@ -198,3 +232,4 @@ setInterval(() => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('jalan di port ' + PORT));
+    
